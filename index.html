@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#121110">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Reshuffle">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<title>Reshuffle</title>
+<style>
+:root{--bg:#121110;--panel:#1f1d1b;--text:#f6f1ea;--dim:#a89f94;--accent:#ffc24b}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:16px/1.45 -apple-system,system-ui,sans-serif;overflow:hidden;overscroll-behavior:none}
+button{font:inherit;color:inherit;background:var(--panel);border:0;border-radius:12px;min-height:48px;padding:0 16px;cursor:pointer;touch-action:manipulation}
+button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:disabled{opacity:.35}
+.primary{background:var(--accent);color:#1c1404;font-weight:650}
+.screen{position:fixed;inset:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);display:flex;flex-direction:column}
+#home{justify-content:center;align-items:center}
+.card{width:100%;max-width:400px;padding:24px;display:flex;flex-direction:column;gap:12px}
+h1{font-size:30px;line-height:1.15;letter-spacing:-.02em;margin:0}
+p{margin:0;color:var(--dim)}
+#msg{color:var(--accent)}
+#stage{position:relative;flex:1;min-height:0;background:#000}
+#stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+#cover{position:absolute;inset:0;touch-action:none}
+#toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);width:max-content;max-width:88%;background:rgba(18,17,16,.92);padding:9px 14px;border-radius:10px;font-size:14px;text-align:center;pointer-events:none}
+#bar{padding:8px 12px 10px;display:flex;flex-direction:column;gap:8px;width:100%;max-width:560px;margin:0 auto}
+.row{display:flex;gap:8px;align-items:center}
+#next{flex:1}
+.meta{justify-content:space-between;font-size:14px;color:var(--dim);font-variant-numeric:tabular-nums}
+.meta a,.meta button{color:var(--text);background:none;min-height:36px;padding:0 6px;text-decoration:none;display:inline-flex;align-items:center;font-size:14px}
+</style>
+</head>
+<body>
+<main id="home" class="screen"><div class="card">
+  <h1 id="title">Shuffle your TikTok likes</h1>
+  <p id="info"></p>
+  <p id="msg" role="status" hidden></p>
+  <button id="resume" class="primary" hidden>Keep watching</button>
+  <button id="reshuffle" hidden>Reshuffle from the start</button>
+  <button id="load" class="primary">Choose likes file</button>
+  <button id="clear" hidden>Remove likes from this device</button>
+  <input id="file" type="file" accept=".json,.txt,application/json,text/plain" hidden>
+</div></main>
+
+<main id="player" class="screen" hidden>
+  <div id="stage"><div id="frame"></div><div id="cover"></div><div id="toast" role="status" hidden></div></div>
+  <div id="bar">
+    <div class="row meta"><span id="count"></span><span class="row">
+      <button id="auto" aria-pressed="false">Auto-next: off</button>
+      <a id="open" target="_blank" rel="noopener">Open in TikTok</a></span></div>
+    <div class="row"><button id="menu">Menu</button><button id="prev">Back</button><button id="next" class="primary">Next</button></div>
+  </div>
+</main>
+
+<script>
+'use strict';
+const $=id=>document.getElementById(id), ORIGIN='https://www.tiktok.com';
+const store={
+  get(k,d){try{const v=localStorage.getItem('reshuffle.'+k);return v===null?d:JSON.parse(v)}catch{return d}},
+  set(k,v){try{localStorage.setItem('reshuffle.'+k,JSON.stringify(v));return true}catch{return false}},
+  del(k){try{localStorage.removeItem('reshuffle.'+k)}catch{}}
+};
+let ids=store.get('ids',[]), pos=store.get('pos',0), auto=store.get('auto',false);
+const BLOCKED='TikTok’s player isn’t loading here. File previews and content blockers can stop it. Open this page from its web address in Safari or Chrome.';
+let frame=null, ready=false, playing=false, muted=true, wantSound=false, dir=1, fails=0, timers=[], toastT;
+
+function shuffle(a){
+  for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}
+  return a;
+}
+
+/* ---- reading the export: IDs stay strings, they are too big for JS numbers ---- */
+const idsIn=text=>[...text.matchAll(/\/(?:video|photo|v)\/(\d{15,21})/g)].map(m=>m[1]);
+function parseLikes(text){
+  let data;
+  try{data=JSON.parse(text)}catch{return [...new Set(idsIn(text))]}
+  const found=[];
+  (function walk(o){
+    if(!o||typeof o!=='object')return;
+    for(const [k,v] of Object.entries(o)){
+      const key=k.toLowerCase().replace(/[^a-z]/g,'');
+      if(key==='likelist'||key==='itemfavoritelist')found.push(...idsIn(JSON.stringify(v)));
+      else walk(v);
+    }
+  })(data);
+  // A bare list of entries is taken as likes. A full export without a like list is
+  // not, or watch history would get mixed in.
+  if(!found.length&&Array.isArray(data))found.push(...idsIn(JSON.stringify(data)));
+  return [...new Set(found)];
+}
+function importIds(list){
+  const has=new Set(list), seen=ids.slice(0,pos).filter(i=>has.has(i)), old=new Set(seen);
+  ids=seen.concat(shuffle(list.filter(i=>!old.has(i))));
+  pos=seen.length;
+  return save();
+}
+function save(){const a=store.set('ids',ids);return store.set('pos',pos)&&a}
+
+/* ---- home ---- */
+function showHome(message){
+  stop(); $('player').hidden=true; $('home').hidden=false;
+  const n=ids.length, done=n>0&&pos>=n;
+  $('title').textContent=done?'You’ve seen them all':'Shuffle your TikTok likes';
+  $('info').textContent=n?(done?`All ${n.toLocaleString()} likes watched. Reshuffle to go again.`:`${(n-pos).toLocaleString()} of ${n.toLocaleString()} left in this shuffle.`)
+    :'Choose the JSON file from your TikTok data export. It stays on this device.';
+  $('msg').hidden=!message; $('msg').textContent=message||'';
+  $('resume').hidden=!n||done; $('reshuffle').hidden=$('clear').hidden=!n;
+  $('reshuffle').className=done?'primary':'';
+  $('load').textContent=n?'Load a newer export':'Choose likes file'; $('load').className=n?'':'primary';
+}
+$('load').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const f=e.target.files[0]; e.target.value=''; if(!f)return;
+  if(/\.zip$/i.test(f.name))return showHome('That’s the zip. Tap it in the Files app to unzip it, then choose the JSON inside.');
+  let list=[]; try{list=parseLikes(await f.text())}catch{}
+  if(!list.length)return showHome('No liked videos found in that file. Check that the export is JSON and includes your likes.');
+  const ok=importIds(list);
+  showHome(ok?`Loaded ${list.length.toLocaleString()} likes.`:'Loaded, but this browser won’t save them. You’ll need to choose the file again next time.');
+};
+$('resume').onclick=()=>{$('home').hidden=true;$('player').hidden=false;fails=0;show()};
+$('reshuffle').onclick=()=>{shuffle(ids);pos=0;save();$('resume').onclick()};
+$('clear').onclick=()=>{
+  if(!confirm('Remove your likes and your place from this device?'))return;
+  ids=[];pos=0;store.del('ids');store.del('pos');showHome();
+};
+
+/* ---- player ---- */
+function toast(t,ms=2600){clearTimeout(toastT);$('toast').textContent=t;$('toast').hidden=!t;if(t&&ms)toastT=setTimeout(()=>$('toast').hidden=true,ms)}
+function later(fn,ms){timers.push(setTimeout(fn,ms))}
+function stop(){timers.forEach(clearTimeout);timers=[];if(frame)frame.remove();frame=null;ready=false;playing=false;muted=true}
+function send(type,value){if(frame)frame.contentWindow.postMessage({type,value,'x-tiktok-player':true},ORIGIN)}
+function passThrough(on){$('cover').style.pointerEvents=on?'none':'auto'}
+function show(){
+  stop(); toast('');
+  if(pos>=ids.length){save();return showHome()}
+  store.set('pos',pos);
+  const id=ids[pos];
+  passThrough(false);
+  frame=document.createElement('iframe');
+  frame.allow='autoplay; fullscreen; encrypted-media';
+  frame.title='TikTok video';
+  frame.src=`${ORIGIN}/player/v1/${id}?autoplay=1&loop=${auto?0:1}&rel=0&description=1&music_info=1`;
+  $('frame').append(frame);
+  $('count').textContent=`${(pos+1).toLocaleString()} of ${ids.length.toLocaleString()}`;
+  $('open').href=`https://www.tiktokv.com/share/video/${id}/`;
+  $('prev').disabled=pos===0;
+  later(()=>{if(playing)return;passThrough(true);toast(ready?'Tap the video to play, or press Next':BLOCKED,0)},9000);
+}
+function go(d){
+  if(d<0&&pos===0)return;
+  dir=d; pos+=d; show();
+}
+function manual(d){fails=0;go(d)}
+function tap(){
+  if(playing&&!muted)return send('pause');
+  wantSound=true; send('unMute'); send('play');
+  // Safari can insist that the tap lands inside TikTok's own frame.
+  later(()=>{if(!playing||muted){passThrough(true);toast('Tap the video again for sound',4000)}},900);
+}
+addEventListener('message',e=>{
+  if(!frame||e.origin!==ORIGIN||e.source!==frame.contentWindow)return;
+  let m=e.data; if(typeof m==='string'){try{m=JSON.parse(m)}catch{return}}
+  if(!m||!m['x-tiktok-player'])return;
+  if(m.type==='onPlayerReady'){
+    ready=true;
+    send('play');
+    if(wantSound){
+      send('unMute');
+      later(()=>{if(!playing){send('mute');send('play');toast('Tap for sound')}},1200);
+    }
+  }else if(m.type==='onMute'){
+    muted=!!m.value; if(!muted){wantSound=true;if(playing)passThrough(false)}
+  }else if(m.type==='onStateChange'){
+    if(m.value===1){playing=true;fails=0;if(!$('toast').textContent.includes('sound'))toast('');if(!muted)passThrough(false)}
+    else if(m.value===2)playing=false;
+    else if(m.value===0){playing=false;if(auto){dir=1;go(1)}}
+  }else if(m.type==='onPlayerError'){
+    const code=m.value&&m.value.errorCode;
+    if(code===3002){passThrough(true);return toast('Tap the video to play',0)}
+    stopTimers();
+    if(++fails>5)return toast('Several videos in a row won’t load. Check your connection, then press Next.',0);
+    toast('Video unavailable, skipping',0);
+    later(()=>go(dir<0&&pos>0?-1:1),1200);
+  }
+});
+addEventListener('securitypolicyviolation',e=>{if(frame&&/tiktok/.test(e.blockedURI)){stopTimers();toast(BLOCKED,0)}});
+function stopTimers(){timers.forEach(clearTimeout);timers=[]}
+$('next').onclick=()=>manual(1);
+$('prev').onclick=()=>manual(-1);
+$('menu').onclick=()=>showHome();
+function label(){$('auto').textContent='Auto-next: '+(auto?'on':'off');$('auto').setAttribute('aria-pressed',auto)}
+$('auto').onclick=()=>{auto=!auto;store.set('auto',auto);label();show()};
+let sy=null;
+$('cover').addEventListener('pointerdown',e=>{sy=e.clientY;try{$('cover').setPointerCapture(e.pointerId)}catch{}});
+$('cover').addEventListener('pointercancel',()=>sy=null);
+$('cover').addEventListener('pointerup',e=>{
+  if(sy===null)return; const d=e.clientY-sy; sy=null;
+  if(d<-50)manual(1);else if(d>50)manual(-1);else if(Math.abs(d)<12)tap();
+});
+addEventListener('keydown',e=>{
+  if($('player').hidden)return;
+  if(e.key==='ArrowDown'){e.preventDefault();manual(1)}
+  if(e.key==='ArrowUp'){e.preventDefault();manual(-1)}
+});
+label(); showHome();
+</script>
+</body>
+</html>

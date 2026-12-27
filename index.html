@@ -70,7 +70,7 @@ const store={
 };
 let ids=store.get('ids',[]), pos=store.get('pos',0), auto=store.get('auto',false);
 const BLOCKED='TikTok’s player isn’t loading here. File previews and content blockers can stop it. Open this page from its web address in Safari or Chrome.';
-let frame=null, ready=false, playing=false, muted=true, wantSound=false, dir=1, fails=0, timers=[], toastT;
+let frame=null, ready=false, playing=false, muted=false, wantSound=true, ticked=false, tries=0, unmutedAt=0, blocked=false, dir=1, fails=0, timers=[], toastT;
 
 function shuffle(a){
   for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}
@@ -135,7 +135,7 @@ $('clear').onclick=()=>{
 /* ---- player ---- */
 function toast(t,ms=2600){clearTimeout(toastT);$('toast').textContent=t;$('toast').hidden=!t;if(t&&ms)toastT=setTimeout(()=>$('toast').hidden=true,ms)}
 function later(fn,ms){timers.push(setTimeout(fn,ms))}
-function stop(){timers.forEach(clearTimeout);timers=[];if(frame)frame.remove();frame=null;ready=false;playing=false;muted=true}
+function stop(){timers.forEach(clearTimeout);timers=[];if(frame)frame.remove();frame=null;ready=ticked=playing=muted=blocked=false;tries=unmutedAt=0}
 function send(type,value){if(frame)frame.contentWindow.postMessage({type,value,'x-tiktok-player':true},ORIGIN)}
 function passThrough(on){$('cover').style.pointerEvents=on?'none':'auto'}
 function show(){
@@ -160,8 +160,8 @@ function go(d){
 }
 function manual(d){fails=0;go(d)}
 function tap(){
-  if(playing&&!muted)return send('pause');
-  wantSound=true; send('unMute'); send('play');
+  if(playing&&!muted){unmutedAt=0;return send('pause')}
+  wantSound=true; unmutedAt=0; send('unMute'); send('play');
   // Safari can insist that the tap lands inside TikTok's own frame.
   later(()=>{if(!playing||muted){passThrough(true);toast('Tap the video again for sound',4000)}},900);
 }
@@ -172,15 +172,21 @@ addEventListener('message',e=>{
   if(m.type==='onPlayerReady'){
     ready=true;
     send('play');
-    if(wantSound){
-      send('unMute');
-      later(()=>{if(!playing){send('mute');send('play');toast('Tap for sound')}},1200);
-    }
+    // If playing with sound is refused outright, start silent; the first tick below turns sound on.
+    later(()=>{if(!ticked){send('mute');send('play')}},1500);
+  }else if(m.type==='onCurrentTime'){
+    ticked=playing=true;
+    // TikTok can mute itself after loading, so ask for sound once the video is really running.
+    if(muted&&wantSound&&!blocked&&tries<3&&Date.now()-unmutedAt>400){tries++;unmutedAt=Date.now();send('unMute')}
   }else if(m.type==='onMute'){
-    muted=!!m.value; if(!muted){wantSound=true;if(playing)passThrough(false)}
+    muted=!!m.value; if(!muted){wantSound=true;if(playing)passThrough(false);if($('toast').textContent.includes('sound'))toast('')}
   }else if(m.type==='onStateChange'){
     if(m.value===1){playing=true;fails=0;if(!$('toast').textContent.includes('sound'))toast('');if(!muted)passThrough(false)}
-    else if(m.value===2)playing=false;
+    else if(m.value===2){
+      playing=false;
+      // Paused straight after we asked for sound: the browser wants a tap first.
+      if(unmutedAt&&Date.now()-unmutedAt<1200){blocked=true;unmutedAt=0;send('mute');send('play');toast('Tap for sound',4000)}
+    }
     else if(m.value===0){playing=false;if(auto){dir=1;go(1)}}
   }else if(m.type==='onPlayerError'){
     const code=m.value&&m.value.errorCode;
